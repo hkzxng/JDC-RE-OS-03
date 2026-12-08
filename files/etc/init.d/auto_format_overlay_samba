@@ -44,7 +44,7 @@ start() {
 }
 
 stop() {
-    swapoff /dev/mmcblk0p19 2>/dev/null
+    swapoff /dev/mmcblk0p17 2>/dev/null
     #umount /mnt/samba 2>/dev/null
     umount /overlay 2>/dev/null
     return 0
