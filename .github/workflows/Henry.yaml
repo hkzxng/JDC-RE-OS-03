@@ -123,6 +123,12 @@ jobs:
           #ls -la package/OpenAppFilter/
           # ==============================================================
 
+      - name: Patch rust bootstrap for CI
+  run: |
+    sed -i 's/llvm.download-ci-llvm = true/llvm.download-ci-llvm = "if-unchanged"/' \
+      feeds/packages/lang/rust/Makefile
+    grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile
+
       - name: Setup configuration and custom files
         run: |
           df -hT
