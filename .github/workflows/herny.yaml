@@ -1,0 +1,369 @@
+name: Build OpenWrt - Henry Custom
+
+permissions:
+  contents: write
+  actions: write
+
+on:
+  #push:
+    #branches:
+      #- openwrt-henry-25.12.2
+  workflow_dispatch:
+
+env:
+  REMOTE_REPOSITORY: Super-Henry/openwrt
+  REMOTE_SOURCE_TAG: v25.12.2
+  CONFIG_FILE: re-cs-03.config
+  CUSTOM_FILES_PATH: files/
+  RELEASE_PREFIX: openwrt-henry-25.12.2
+  ENV: openwrt-henry-25.12.2
+  NSS_PACKAGES_REPOSITORY: Super-Henry/NSS-PACKAGES
+  NSS_PACKAGES_REPOSITORY_BRANCH: NSS-12.5-K6.x
+
+jobs:
+  check_commits:
+    name: Check for new commits
+    runs-on: ubuntu-24.04
+    outputs:
+      new_commits: ${{ steps.check_commits.outputs.new_commits }}
+      latest_commit_sha: ${{ steps.check_commits.outputs.latest_commit_sha }}
+      nss_packages_repo_new_commits: ${{ steps.check_commits.outputs.nss_packages_repo_new_commits }}
+      nss_packages_repo_latest_commit_sha: ${{ steps.check_commits.outputs.nss_packages_repo_latest_commit_sha }}
+    steps:
+      - name: Check for new commits in both repositories
+        id: check_commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest_sha=$(gh api "repos/${{ env.REMOTE_REPOSITORY }}/git/ref/tags/${{ env.REMOTE_SOURCE_TAG }}" --jq .object.sha)
+          packages_sha=$(gh api "repos/${{ env.NSS_PACKAGES_REPOSITORY }}/commits/${{ env.NSS_PACKAGES_REPOSITORY_BRANCH }}" --jq .sha)
+          release_body=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .body 2>/dev/null || echo "")
+
+          new_commits=$([[ "$release_body" == *"$latest_sha"* ]] && echo "false" || echo "true")
+          nss_new_commits=$([[ "$release_body" == *"$packages_sha"* ]] && echo "false" || echo "true")
+
+          echo "new_commits=$new_commits" >> "$GITHUB_OUTPUT"
+          echo "latest_commit_sha=$latest_sha" >> "$GITHUB_OUTPUT"
+          echo "nss_packages_repo_new_commits=$nss_new_commits" >> "$GITHUB_OUTPUT"
+          echo "nss_packages_repo_latest_commit_sha=$packages_sha" >> "$GITHUB_OUTPUT"
+
+  prepare:
+    name: Prepare source and config
+    needs: check_commits
+    if: github.event_name == 'workflow_dispatch' || needs.check_commits.outputs.new_commits == 'true' || needs.check_commits.outputs.nss_packages_repo_new_commits == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+          sudo docker image prune -af || true
+          df -hT
+
+      - name: Install dependencies
+        run: sudo apt update && sudo apt install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget
+
+      - name: Checkout remote repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REMOTE_REPOSITORY }}
+          ref: ${{ env.REMOTE_SOURCE_TAG }}
+          fetch-tags: true
+
+      - name: Checkout current repository
+        uses: actions/checkout@v4
+        with:
+          path: "builder_repo"
+
+      - name: Add custom patches
+        run: |
+          df -hT
+          if [ -d "builder_repo/patches" ] && [ "$(ls -A builder_repo/patches 2>/dev/null)" ]; then
+            for patch in builder_repo/patches/*.patch; do
+              echo "Applying patch $patch ..."
+              ls -al "$patch" && sha256sum "$patch"
+              [ -f "$patch" ] && git apply --verbose "$patch"
+            done
+          fi
+
+      - name: Update and install feeds
+        run: |
+          df -hT
+          #echo 'src-git custom https://github.com/kiddin9/kwrt-packages' >> feeds.conf.default
+          ./scripts/feeds update -a
+
+          # ========== 修复Rust1.90 CI LLVM报错 双路径兼容 ==========
+          RUST_TPL="feeds/packages/lang/rust/src/bootstrap/config.toml.in"
+          if [ -f "$RUST_TPL" ]; then
+              sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL"
+              echo "✅ 主路径Rust LLVM补丁写入完成"
+          else
+              RUST_TPL2="package/feeds/packages/rust/src/bootstrap/config.toml.in"
+              if [ -f "$RUST_TPL2" ]; then
+                  sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL2"
+                  echo "✅ 备用路径Rust LLVM补丁写入完成"
+              else
+                  echo "⚠️ 未找到rust bootstrap模板，依靠编译环境变量兜底"
+              fi
+          fi
+          # ======================================================
+
+          ./scripts/feeds install -a -p luci && ./scripts/feeds install -a -p packages
+
+          # passwall2 argon openclash
+          git clone https://github.com/jerrykuku/luci-theme-argon.git package/feeds/luci/luci-theme-argon
+          git clone https://github.com/jerrykuku/luci-app-argon-config.git package/feeds/luci/luci-app-argon-config
+          git clone https://github.com/vernesong/OpenClash.git package/luci-app-openclash
+          git clone https://github.com/kenzok8/openwrt-daede.git package/luci-app-daede
+          git clone https://github.com/kenzok8/openwrt-clashoo.git package/luci-app-clashoo
+          unzip builder_repo/luci-app-accesscontrol.zip -d package/feeds/luci/applications
+
+      - name: Patch rust bootstrap for CI
+        run: |
+          sed -i 's/llvm.download-ci-llvm = true/llvm.download-ci-llvm = "if-unchanged"/' \
+            feeds/packages/lang/rust/Makefile
+          grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile
+
+      - name: Setup configuration and custom files
+        run: |
+          df -hT
+          mv builder_repo/${{ env.CONFIG_FILE }} .config
+          make defconfig -j$(nproc)
+          # ==============================================
+          # 全局修复 pre-install 脚本报错 / ubus/service缺失
+          # ==============================================
+          echo "CONFIG_PACKAGE_procd=y" >> .config
+          echo "CONFIG_PACKAGE_ubus=y" >> .config
+          echo "CONFIG_PACKAGE_ubusd=y" >> .config
+          echo "CONFIG_PACKAGE_service=y" >> .config
+          echo "CONFIG_PACKAGE_openwrt-release=y" >> .config
+          echo "CONFIG_TARGET_PERMISSION_SET=y" >> .config
+          echo "CONFIG_PACKAGE_blockd=y" >> .config
+          echo "CONFIG_PACKAGE_lsblk=y" >> .config
+          echo "CONFIG_PACKAGE_dmidecode=y" >> .config
+          echo "CONFIG_USE_APK=y" >> .config
+          echo "CONFIG_PACKAGE_luci-theme-argon=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-argon-config=y" >> .config
+
+          echo "CONFIG_PACKAGE_luci-app-openclash=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-clashoo=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-deade=y" >> .config
+
+          echo "CONFIG_PACKAGE_kmod-ipt-filter=y" >> .config
+
+          echo "CONFIG_PACKAGE_luci-compat=y" >> .config
+          echo "CONFIG_PACKAGE_luci-base=y" >> .config
+
+          echo "" >> .config
+          echo "# OpenClash 依赖（OpenSSL 3.0）" >> .config
+          echo "CONFIG_PACKAGE_openclash=y" >> .config
+          echo "CONFIG_PACKAGE_openssl=y" >> .config
+          echo "CONFIG_PACKAGE_coreutils=y" >> .config
+          echo "CONFIG_PACKAGE_coreutils-nohup=y" >> .config
+          echo "CONFIG_PACKAGE_bash=y" >> .config
+          echo "CONFIG_PACKAGE_jsonfilter=y" >> .config
+          echo "CONFIG_PACKAGE_ca-certificates=y" >> .config
+
+          echo "" >> .config
+          echo "# 必须集成内核模块" >> .config
+          echo "CONFIG_PACKAGE_kmod-tun=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-inet-diag=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nf-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nf-socket=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-ipt-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nft-socket=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nft-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-dummy=y" >> .config
+
+          echo "" >> .config
+          echo "# 必要工具" >> .config
+          echo "CONFIG_PACKAGE_iptables=y" >> .config
+          echo "CONFIG_PACKAGE_iptables-mod-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_curl=y" >> .config
+          echo "CONFIG_PACKAGE_unzip=y" >> .config
+          echo "CONFIG_PACKAGE_ca-bundle=y" >> .config
+          echo "CONFIG_PACKAGE_yq=y" >> .config
+          echo "CONFIG_PACKAGE_firewall4=y" >> .config
+          echo "CONFIG_PACKAGE_ip-full=y" >> .config
+          echo "CONFIG_PACKAGE_coreutils-timeout=y" >> .config
+
+          echo "" >> .config
+          echo "# 辅助组件" >> .config
+          echo "CONFIG_PACKAGE_ipset=y" >> .config
+          echo "CONFIG_PACKAGE_libcap=y" >> .config
+          echo "CONFIG_PACKAGE_libstdcpp=y" >> .config
+
+          echo "" >> .config
+          echo "# DNS 配置" >> .config
+          echo "CONFIG_PACKAGE_dnsmasq-full=y" >> .config
+          echo "CONFIG_PACKAGE_dnsmasq=n" >> .config
+
+          echo "" >> .config
+          echo "# WEB挂载点" >> .config
+          echo "CONFIG_PACKAGE_luci-mod-system=y" >> .config
+          echo "CONFIG_PACKAGE_luci-mod-system-mountpoints=y" >> .config
+          echo "CONFIG_PACKAGE_block-mount=y" >> .config
+
+          mkdir -p ${{ env.CUSTOM_FILES_PATH }}
+          [ -d "builder_repo/${{ env.CUSTOM_FILES_PATH }}" ] && mv builder_repo/${{ env.CUSTOM_FILES_PATH }}* ${{ env.CUSTOM_FILES_PATH }} || true
+
+      - name: Inject real build timestamp
+        run: |
+          BUILD_DATE=$(date +%s)
+          BUILD_DATE_FRIENDLY=$(date +"%Y-%m-%d %H:%M:%S")
+          echo "BUILD_DATE=\"$BUILD_DATE\"" >> package/base-files/files/etc/os-release
+          mkdir -p files/etc
+          echo "固件编译时间: $BUILD_DATE_FRIENDLY" > files/etc/build_time
+          echo "编译源码提交: ${{ needs.check_commits.outputs.latest_commit_sha }}" >> files/etc/build_time
+
+      - name: Upload prepared source tree
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-prepared
+          path: .
+          retention-days: 1
+
+  build:
+    name: Build OpenWrt
+    needs: [check_commits, prepare]
+    if: github.event_name == 'workflow_dispatch' || needs.check_commits.outputs.new_commits == 'true' || needs.check_commits.outputs.nss_packages_repo_new_commits == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+          sudo docker image prune -af || true
+          df -hT
+
+      - name: Install dependencies
+        run: sudo apt update && sudo apt install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget
+
+      - name: Download prepared source tree
+        uses: actions/download-artifact@v4
+        with:
+          name: openwrt-prepared
+          path: .
+
+      - name: Use /mnt for more disk space
+        if: always()
+        run: |
+          sudo mkdir -p /mnt/upper /mnt/work && sudo chmod a+w /mnt/upper
+          sudo mount -t overlay -olowerdir=$(pwd),upperdir=/mnt/upper,workdir=/mnt/work overlay $(pwd)
+          df -hT
+
+      - name: Restore cache from previous build
+        uses: actions/cache@v4
+        if: always()
+        with:
+          key: openwrt-build-${{ needs.check_commits.outputs.latest_commit_sha }}
+          restore-keys: |
+            openwrt-build
+          path: |
+            build_dir
+            dl
+            staging_dir
+            tmp
+
+      - name: Download packages
+        run: |
+          df -hT
+          ./scripts/feeds update -a
+          make download -j$(nproc)
+
+      - name: Patch rust Makefile for CI
+        run: |
+          if [ ! -f feeds/packages/lang/rust/Makefile ]; then
+             ./scripts/feeds install rust
+          fi
+          sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' \
+            feeds/packages/lang/rust/Makefile
+          grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile
+
+      - name: Build firmware
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: 3.5
+          RUST_BOOTSTRAP_DOWNLOAD_CI_LLVM: "if-unchanged"
+        run: |
+          df -hT
+          make check -j$(nproc) FIXUP=1 V=s
+          make -j$(nproc) || make -j1 V=s
+          tar cvzf bin/targets/qualcommax/ipq50xx/snapshots.tar.gz -C bin packages/aarch64_cortex-a53 targets/qualcommax/ipq50xx/packages ../public-key.pem
+
+      - name: Verify packages in firmware
+        run: |
+          echo "=== 验证包是否被编译 ==="
+          echo "检查 Argon 主题相关包..."
+          find bin/ -name "*.apk" | grep -E "(argon)" || echo "⚠️ 未找到 Argon 主题apk"
+          echo "=== 验证完成 ==="
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipq50xx-images
+          path: bin/targets/qualcommax/ipq50xx
+
+      - name: Check disk space usage
+        if: always()
+        run: df -hT
+
+  release:
+    name: Create release
+    needs: [check_commits, build]
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ipq50xx-images
+          path: firmware
+      - name: Set release date with timestamp
+        run: |
+          echo "RELEASE_DATE=$(date +%F)" >> $GITHUB_ENV
+          echo "RELEASE_TIME=$(date +%H-%M-%S)" >> $GITHUB_ENV
+      - name: Publish release
+        uses: softprops/action-gh-release@master
+        with:
+          files: firmware/*
+          tag_name: ${{ env.RELEASE_PREFIX }}-${{ env.RELEASE_DATE }}-${{ env.RELEASE_TIME }}
+          name: 🚀 OpenWrt Build Release ${{ env.RELEASE_DATE }} ${{ env.RELEASE_TIME }}
+          body: |
+            ## 📦 OpenWrt Automated Build Release
+
+            **Build Date:** ${{ env.RELEASE_DATE }} ${{ env.RELEASE_TIME }}
+
+            ### 🔄 Main Repository
+            **Repository:** [${{ env.REMOTE_REPOSITORY }}](https://github.com/${{ env.REMOTE_REPOSITORY }})
+            **Source Tag:** `${{ env.REMOTE_SOURCE_TAG }}`
+            **Commit:** `${{ needs.check_commits.outputs.latest_commit_sha }}`
+
+            ### 📦 NSS Packages
+            **Repository:** [${{ env.NSS_PACKAGES_REPOSITORY }}](https://github.com/${{ env.NSS_PACKAGES_REPOSITORY }})
+            **Branch:** `${{ env.NSS_PACKAGES_REPOSITORY_BRANCH }}`
+            **Commit:** `${{ needs.check_commits.outputs.nss_packages_repo_latest_commit_sha }}`
+
+            ### 📝 Build Information
+            - **Target:** [JDCloud RE-CS-03 后羿/哪吒 IPQ50xx]
+            - **Configuration:** [`${{ env.CONFIG_FILE }}`](${{ env.CONFIG_FILE }})
+
+            ### 📋 Notes
+            - Automated build triggered by ${{ github.event_name }}
+            - Previous releases are automatically cleaned up (keeping latest 5)
+
+            ---
+            _Generated by GitHub Actions 🤖_
+          target_commitish: openwrt-henry-25.12.2
+
+      - name: Clean up old releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          df -hT
+          gh api repos/${{ github.repository }}/releases --paginate --jq '.[5:10] | .[] | "\(.id) \(.tag_name)"' | while read id tag; do
+            day=$(echo "$tag" |cut -d'-' -f4)
+            if [ $day -ne "01" ] && [ $day -ne "08" ] && [ $day -ne "15" ] && [ $day -ne "23" ]; then
+              echo "Removing old release $tag ..."
+              gh api -X DELETE "repos/${{ github.repository }}/releases/$id" && gh api -X DELETE "repos/${{ github.repository }}/git/refs/tags/$tag" 2>/dev/null || true
+            fi
+          done
