@@ -267,6 +267,7 @@ jobs:
 
       - name: Download packages
         run: |
+          chmod +x ./scripts/feeds
           df -hT
           ./scripts/feeds update -a
           make download -j$(nproc)
