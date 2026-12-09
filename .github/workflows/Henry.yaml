@@ -354,7 +354,18 @@ jobs:
           df -hT
           ./scripts/feeds update -a
           make download -j$(nproc)
-          
+       - name: Patch rust Makefile for CI
+  run: |
+    # 确保 rust feed 已就位
+    if [ ! -f feeds/packages/lang/rust/Makefile ]; then
+      ./scripts/feeds install rust
+    fi
+    # 改 true -> false，避免 CI 下 bootstrap panic
+    sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' \
+      feeds/packages/lang/rust/Makefile
+    # 确认改动生效
+    grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile
+   
       - name: Build firmware
         env: 
           CMAKE_POLICY_VERSION_MINIMUM: 3.5
