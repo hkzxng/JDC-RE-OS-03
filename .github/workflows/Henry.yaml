@@ -95,7 +95,7 @@ jobs:
           df -hT
           ls -ld build_dir dl staging_dir tmp
 
-      # ========== cache 只保留 dl，不再缓存 build_dir ==========
+      # ========== cache 只保留 dl ==========
       - name: Restore dl cache
         uses: actions/cache@v4
         if: always()
@@ -130,23 +130,6 @@ jobs:
         run: |
           df -hT
           ./scripts/feeds update -a
-
-          # ========== 修复Rust1.90 CI LLVM报错 双路径兼容 ==========
-          RUST_TPL="feeds/packages/lang/rust/src/bootstrap/config.toml.in"
-          if [ -f "$RUST_TPL" ]; then
-              sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL"
-              echo "✅ 主路径Rust LLVM补丁写入完成"
-          else
-              RUST_TPL2="package/feeds/packages/rust/src/bootstrap/config.toml.in"
-              if [ -f "$RUST_TPL2" ]; then
-                  sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL2"
-                  echo "✅ 备用路径Rust LLVM补丁写入完成"
-              else
-                  echo "⚠️ 未找到rust bootstrap模板，依靠编译环境变量兜底"
-              fi
-          fi
-          # ======================================================
-
           ./scripts/feeds install -a -p luci && ./scripts/feeds install -a -p packages
 
           git clone https://github.com/jerrykuku/luci-theme-argon.git package/feeds/luci/luci-theme-argon
@@ -156,11 +139,17 @@ jobs:
           git clone https://github.com/kenzok8/openwrt-clashoo.git package/luci-app-clashoo
           unzip builder_repo/luci-app-accesscontrol.zip -d package/feeds/luci/applications
 
-      - name: Patch rust bootstrap for CI
+      # ========== 修复 Rust 1.90 CI LLVM 报错（正确匹配 Makefile 参数）==========
+      - name: Patch rust to disable download-ci-llvm
         run: |
-          sed -i 's/llvm.download-ci-llvm = true/llvm.download-ci-llvm = "if-unchanged"/' \
-            feeds/packages/lang/rust/Makefile
-          grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile
+          RUST_MK="feeds/packages/lang/rust/Makefile"
+          if [ -f "$RUST_MK" ]; then
+              sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RUST_MK"
+              echo "=== 确认修改结果 ==="
+              grep -n "download-ci-llvm" "$RUST_MK"
+          else
+              echo "⚠️ 未找到 $RUST_MK"
+          fi
 
       - name: Setup configuration and custom files
         run: |
@@ -264,27 +253,6 @@ jobs:
           CMAKE_POLICY_VERSION_MINIMUM: 3.5
         run: |
           df -hT
-
-          # ========== 强制修复 Rust CI LLVM，覆盖所有可能路径 ==========
-          echo "=== 修复 Rust bootstrap download-ci-llvm ==="
-          # 1. feeds 模板
-          for f in \
-            feeds/packages/lang/rust/src/bootstrap/config.toml.in \
-            package/feeds/packages/rust/src/bootstrap/config.toml.in; do
-            if [ -f "$f" ]; then
-              sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/g' "$f"
-              echo "patched: $f"
-            fi
-          done
-          # 2. build_dir 里已解压的源码（关键！报错就在这）
-          find build_dir -path '*rustc-*-src/config.toml' -o -path '*rustc-*-src/config.toml.in' 2>/dev/null | while read f; do
-            sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/g' "$f"
-            echo "patched build_dir: $f"
-          done
-          # 3. 兜底 grep 确认
-          grep -rn "download-ci-llvm" build_dir/*/host/rustc-*-src/config.toml 2>/dev/null || true
-          # ==============================================================
-
           make check -j$(nproc) FIXUP=1 V=s
           make -j$(nproc) || make -j1 V=s
           tar cvzf bin/targets/qualcommax/ipq50xx/snapshots.tar.gz -C bin packages/aarch64_cortex-a53 targets/qualcommax/ipq50xx/packages ../public-key.pem
