@@ -269,11 +269,9 @@ jobs:
           restore-keys: |
             openwrt-build
           path: |
-            build_dir
             dl
-            staging_dir
-            tmp
-
+            build_dir
+            
       - name: Fix staging_dir permissions after cache restore
         run: |
           if [ -d staging_dir ]; then
