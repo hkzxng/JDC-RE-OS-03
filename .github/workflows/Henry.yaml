@@ -245,13 +245,6 @@ jobs:
           name: openwrt-prepared
           path: .
 
-      - name: Debug downloaded tree
-        run: |
-          pwd
-          ls -la
-          ls -la scripts/feeds 2>/dev/null || echo "scripts/feeds 不存在于当前目录"
-          find . -maxdepth 3 -name feeds -path "*/scripts/*" -ls 2>/dev/null || true
-
       - name: Use /mnt for more disk space
         if: always()
         run: |
@@ -261,10 +254,9 @@ jobs:
 
       - name: Restore executable permissions
         run: |
-          chmod +x scripts/feeds
-          find scripts -type f -exec chmod +x {} \;
-          chmod +x tools/*.sh 2>/dev/null || true
-          ls -la scripts/feeds
+          chmod +x scripts/feeds 2>/dev/null || true
+          find scripts -type f -exec chmod +x {} \; 2>/dev/null || true
+          ls -la scripts/feeds || true
 
       - name: Restore cache from previous build
         uses: actions/cache@v4
@@ -282,13 +274,13 @@ jobs:
       - name: Download packages
         run: |
           df -hT
-          bash scripts/feeds update -a
+          perl scripts/feeds update -a
           make download -j$(nproc)
 
       - name: Patch rust Makefile for CI
         run: |
           if [ ! -f feeds/packages/lang/rust/Makefile ]; then
-             bash scripts/feeds install rust
+             perl scripts/feeds install rust
           fi
           sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' \
             feeds/packages/lang/rust/Makefile
