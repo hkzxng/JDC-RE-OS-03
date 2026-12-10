@@ -279,7 +279,16 @@ jobs:
             find staging_dir/host/bin -maxdepth 1 -type f -exec chmod +x {} \; 2>/dev/null || true
           fi
           ls -la staging_dir/host/bin/ 2>/dev/null | head -20 || true
-
+     
+      - name: Clean host toolchain before prereq check
+        run: |
+          # 移除可能损坏的 host gcc 包装/软链接
+          rm -f staging_dir/host/bin/gcc staging_dir/host/bin/g++ 2>/dev/null || true
+          rm -f staging_dir/host/.prereq-build 2>/dev/null || true
+          # 确认系统 gcc 能正常工作
+          echo 'int main(){return 0;}' | gcc -x c -o /tmp/test_gcc - && echo "系统 gcc 正常" || echo "系统 gcc 异常"
+          rm -f /tmp/test_gcc
+      
       - name: Download packages
         run: |
           df -hT
