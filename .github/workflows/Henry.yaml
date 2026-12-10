@@ -5,6 +5,9 @@ permissions:
   actions: write
 
 on:
+  #push:
+    #branches:
+      #- openwrt-henry-25.12.2
   workflow_dispatch:
 
 env:
@@ -82,39 +85,6 @@ jobs:
         with:
           path: "builder_repo"
 
-      # ========== 把大目录挂到 /mnt，替代 overlay 整个工作目录 ==========
-      - name: Link large dirs to /mnt
-        run: |
-          sudo mkdir -p /mnt/openwrt/{build_dir,dl,staging_dir,tmp}
-          sudo chmod -R a+w /mnt/openwrt
-          rm -rf build_dir dl staging_dir tmp
-          ln -sfn /mnt/openwrt/build_dir build_dir
-          ln -sfn /mnt/openwrt/dl dl
-          ln -sfn /mnt/openwrt/staging_dir staging_dir
-          ln -sfn /mnt/openwrt/tmp tmp
-          df -hT
-          ls -ld build_dir dl staging_dir tmp
-
-      # ========== cache 只保留 dl ==========
-      - name: Restore dl cache
-        uses: actions/cache@v4
-        if: always()
-        with:
-          key: openwrt-dl-${{ needs.check_commits.outputs.latest_commit_sha }}
-          restore-keys: |
-            openwrt-dl-
-          path: dl
-
-      - name: Clean up old caches
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/${{ github.repository }}/actions/caches --paginate --jq '.actions_caches[0:] | .[] |.key' | while read key; do
-            echo "Removing old cache $key ..."
-            gh api -X DELETE "/repos/${{ github.repository }}/actions/caches?key=$key" 2>/dev/null || true
-          done
-
       - name: Add custom patches
         run: |
           df -hT
@@ -130,26 +100,29 @@ jobs:
         run: |
           df -hT
           ./scripts/feeds update -a
+
+          # ========== 修复Rust1.90 CI LLVM报错 双路径兼容 ==========
+          RUST_TPL="feeds/packages/lang/rust/src/bootstrap/config.toml.in"
+          if [ -f "$RUST_TPL" ]; then
+              sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL"
+              echo "✅ 主路径Rust LLVM补丁写入完成"
+          else
+              RUST_TPL2="package/feeds/packages/rust/src/bootstrap/config.toml.in"
+              if [ -f "$RUST_TPL2" ]; then
+                  sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL2"
+                  echo "✅ 备用路径Rust LLVM补丁写入完成"
+              else
+                  echo "⚠️ 未找到rust bootstrap模板，依靠编译环境变量兜底"
+              fi
+          fi
+          # ======================================================
+
           ./scripts/feeds install -a -p luci && ./scripts/feeds install -a -p packages
 
           git clone https://github.com/jerrykuku/luci-theme-argon.git package/feeds/luci/luci-theme-argon
           git clone https://github.com/jerrykuku/luci-app-argon-config.git package/feeds/luci/luci-app-argon-config
           git clone https://github.com/vernesong/OpenClash.git package/luci-app-openclash
-          git clone https://github.com/kenzok8/openwrt-daede.git package/luci-app-daede
-          git clone https://github.com/kenzok8/openwrt-clashoo.git package/luci-app-clashoo
           unzip builder_repo/luci-app-accesscontrol.zip -d package/feeds/luci/applications
-
-      # ========== 修复 Rust 1.90 CI LLVM 报错（正确匹配 Makefile 参数）==========
-      - name: Patch rust to disable download-ci-llvm
-        run: |
-          RUST_MK="feeds/packages/lang/rust/Makefile"
-          if [ -f "$RUST_MK" ]; then
-              sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RUST_MK"
-              echo "=== 确认修改结果 ==="
-              grep -n "download-ci-llvm" "$RUST_MK"
-          else
-              echo "⚠️ 未找到 $RUST_MK"
-          fi
 
       - name: Setup configuration and custom files
         run: |
@@ -171,10 +144,6 @@ jobs:
           echo "CONFIG_PACKAGE_luci-app-argon-config=y" >> .config
 
           echo "CONFIG_PACKAGE_luci-app-openclash=y" >> .config
-          echo "CONFIG_PACKAGE_luci-app-clashoo=y" >> .config
-          echo "CONFIG_PACKAGE_luci-app-deade=y" >> .config
-
-          echo "CONFIG_PACKAGE_kmod-ipt-filter=y" >> .config
 
           echo "CONFIG_PACKAGE_luci-compat=y" >> .config
           echo "CONFIG_PACKAGE_luci-base=y" >> .config
@@ -194,11 +163,7 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-tun=y" >> .config
           echo "CONFIG_PACKAGE_kmod-inet-diag=y" >> .config
           echo "CONFIG_PACKAGE_kmod-nf-tproxy=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nf-socket=y" >> .config
           echo "CONFIG_PACKAGE_kmod-ipt-tproxy=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nft-socket=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nft-tproxy=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-dummy=y" >> .config
 
           echo "" >> .config
           echo "# 必要工具" >> .config
@@ -207,10 +172,6 @@ jobs:
           echo "CONFIG_PACKAGE_curl=y" >> .config
           echo "CONFIG_PACKAGE_unzip=y" >> .config
           echo "CONFIG_PACKAGE_ca-bundle=y" >> .config
-          echo "CONFIG_PACKAGE_yq=y" >> .config
-          echo "CONFIG_PACKAGE_firewall4=y" >> .config
-          echo "CONFIG_PACKAGE_ip-full=y" >> .config
-          echo "CONFIG_PACKAGE_coreutils-timeout=y" >> .config
 
           echo "" >> .config
           echo "# 辅助组件" >> .config
@@ -243,6 +204,36 @@ jobs:
           echo "固件编译时间: $BUILD_DATE_FRIENDLY" > files/etc/build_time
           echo "编译源码提交: ${{ needs.check_commits.outputs.latest_commit_sha }}" >> files/etc/build_time
 
+      - name: Use /mnt for more disk space
+        if: always()
+        run: |
+          sudo mkdir -p /mnt/upper /mnt/work && sudo chmod a+w /mnt/upper
+          sudo mount -t overlay -olowerdir=$(pwd),upperdir=/mnt/upper,workdir=/mnt/work overlay $(pwd)
+          df -hT
+
+      - name: Restore cache from previous build
+        uses: actions/cache@v4
+        if: always()
+        with:
+          key: openwrt-build-${{ needs.check_commits.outputs.latest_commit_sha }}
+          restore-keys: |
+            openwrt-build
+          path: |
+            build_dir
+            dl
+            staging_dir
+            tmp
+
+      - name: Clean up old caches
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/caches --paginate --jq '.actions_caches[0:] | .[] |.key' | while read key; do
+            echo "Removing old cache $key ..."
+            gh api -X DELETE "/repos/${{ github.repository }}/actions/caches?key=$key" 2>/dev/null || true
+          done
+
       - name: Download packages
         run: |
           df -hT
@@ -251,6 +242,7 @@ jobs:
       - name: Build firmware
         env:
           CMAKE_POLICY_VERSION_MINIMUM: 3.5
+          RUST_BOOTSTRAP_DOWNLOAD_CI_LLVM: "if-unchanged"
         run: |
           df -hT
           make check -j$(nproc) FIXUP=1 V=s
@@ -260,10 +252,11 @@ jobs:
       - name: Verify packages in firmware
         run: |
           echo "=== 验证包是否被编译 ==="
-          echo "检查 Argon 主题相关包..."
-          find bin/ -name "*.apk" | grep -E "(argon)" || echo "⚠️ 未找到 Argon 主题apk"
           echo "检查 OpenClash 相关包..."
           find bin/ -name "*.apk" | grep -E "(openclash)" || echo "⚠️ 未找到 OpenClash apk"
+          echo ""
+          echo "检查 Argon 主题相关包..."
+          find bin/ -name "*.apk" | grep -E "(argon)" || echo "⚠️ 未找到 Argon 主题apk"
           echo "=== 验证完成 ==="
 
       - name: Upload artifacts
@@ -316,10 +309,13 @@ jobs:
             - **Target:** [JDCloud RE-CS-03 后羿/哪吒 IPQ50xx]
             - **Configuration:** [`${{ env.CONFIG_FILE }}`](${{ env.CONFIG_FILE }})
 
+            ### 📦 插件说明（全部预装内置固件，刷机直接使用，附带离线APK备份）
+            - Argon 主题 + 配置面板
+
             ### 📋 Notes
             - Automated build triggered by ${{ github.event_name }}
             - Previous releases are automatically cleaned up (keeping latest 5)
-
+            - 固件内置全套插件，压缩包内APK仅作备份重装使用
             ---
             _Generated by GitHub Actions 🤖_
           target_commitish: openwrt-henry-25.12.2
