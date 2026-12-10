@@ -256,7 +256,10 @@ jobs:
         run: |
           chmod +x scripts/feeds 2>/dev/null || true
           find scripts -type f -exec chmod +x {} \; 2>/dev/null || true
-          ls -la scripts/feeds || true
+          if [ -d staging_dir/host/bin ]; then
+            find staging_dir/host/bin -type f -exec chmod +x {} \; 2>/dev/null || true
+          fi
+          ls -la staging_dir/host/bin/mkhash 2>/dev/null || echo "mkhash 不存在（首次构建正常）"
 
       - name: Restore cache from previous build
         uses: actions/cache@v4
@@ -271,10 +274,17 @@ jobs:
             staging_dir
             tmp
 
+      - name: Fix staging_dir permissions after cache restore
+        run: |
+          if [ -d staging_dir ]; then
+            find staging_dir -type f \( -name "*.sh" -o -path "*/host/bin/*" \) -exec chmod +x {} \; 2>/dev/null || true
+            find staging_dir/host/bin -maxdepth 1 -type f -exec chmod +x {} \; 2>/dev/null || true
+          fi
+          ls -la staging_dir/host/bin/ 2>/dev/null | head -20 || true
+
       - name: Download packages
         run: |
           df -hT
-          perl scripts/feeds update -a
           make download -j$(nproc)
 
       - name: Patch rust Makefile for CI
