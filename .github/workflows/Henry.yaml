@@ -82,7 +82,7 @@ jobs:
         with:
           path: "builder_repo"
 
-      # ========== 把大目录挂到 /mnt，替代原来的 overlay 整个工作目录 ==========
+      # ========== 把大目录挂到 /mnt，替代 overlay 整个工作目录 ==========
       - name: Link large dirs to /mnt
         run: |
           sudo mkdir -p /mnt/openwrt/{build_dir,dl,staging_dir,tmp}
@@ -262,9 +262,29 @@ jobs:
       - name: Build firmware
         env:
           CMAKE_POLICY_VERSION_MINIMUM: 3.5
-          RUST_BOOTSTRAP_DOWNLOAD_CI_LLVM: "if-unchanged"
         run: |
           df -hT
+
+          # ========== 强制修复 Rust CI LLVM，覆盖所有可能路径 ==========
+          echo "=== 修复 Rust bootstrap download-ci-llvm ==="
+          # 1. feeds 模板
+          for f in \
+            feeds/packages/lang/rust/src/bootstrap/config.toml.in \
+            package/feeds/packages/rust/src/bootstrap/config.toml.in; do
+            if [ -f "$f" ]; then
+              sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/g' "$f"
+              echo "patched: $f"
+            fi
+          done
+          # 2. build_dir 里已解压的源码（关键！报错就在这）
+          find build_dir -path '*rustc-*-src/config.toml' -o -path '*rustc-*-src/config.toml.in' 2>/dev/null | while read f; do
+            sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/g' "$f"
+            echo "patched build_dir: $f"
+          done
+          # 3. 兜底 grep 确认
+          grep -rn "download-ci-llvm" build_dir/*/host/rustc-*-src/config.toml 2>/dev/null || true
+          # ==============================================================
+
           make check -j$(nproc) FIXUP=1 V=s
           make -j$(nproc) || make -j1 V=s
           tar cvzf bin/targets/qualcommax/ipq50xx/snapshots.tar.gz -C bin packages/aarch64_cortex-a53 targets/qualcommax/ipq50xx/packages ../public-key.pem
