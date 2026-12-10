@@ -89,7 +89,6 @@ jobs:
       - name: Update and install feeds
         run: |
           df -hT
-          #echo 'src-git custom https://github.com/kiddin9/kwrt-packages' >> feeds.conf.default
           ./scripts/feeds update -a
 
           # ========== 修复Rust1.90 CI LLVM报错 双路径兼容 ==========
@@ -110,7 +109,6 @@ jobs:
 
           ./scripts/feeds install -a -p luci && ./scripts/feeds install -a -p packages
 
-          # passwall2 argon openclash
           git clone https://github.com/jerrykuku/luci-theme-argon.git package/feeds/luci/luci-theme-argon
           git clone https://github.com/jerrykuku/luci-app-argon-config.git package/feeds/luci/luci-app-argon-config
           git clone https://github.com/vernesong/OpenClash.git package/luci-app-openclash
@@ -216,13 +214,6 @@ jobs:
           echo "固件编译时间: $BUILD_DATE_FRIENDLY" > files/etc/build_time
           echo "编译源码提交: ${{ needs.check_commits.outputs.latest_commit_sha }}" >> files/etc/build_time
 
-      - name: Upload prepared source tree
-        uses: actions/upload-artifact@v4
-        with:
-          name: openwrt-prepared
-          path: .
-          retention-days: 1
-
   build:
     name: Build OpenWrt
     needs: [check_commits, prepare]
@@ -239,11 +230,17 @@ jobs:
       - name: Install dependencies
         run: sudo apt update && sudo apt install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget
 
-      - name: Download prepared source tree
-        uses: actions/download-artifact@v4
+      - name: Checkout remote repository
+        uses: actions/checkout@v4
         with:
-          name: openwrt-prepared
-          path: .
+          repository: ${{ env.REMOTE_REPOSITORY }}
+          ref: ${{ env.REMOTE_SOURCE_TAG }}
+          fetch-tags: true
+
+      - name: Checkout current repository
+        uses: actions/checkout@v4
+        with:
+          path: "builder_repo"
 
       - name: Use /mnt for more disk space
         if: always()
@@ -252,16 +249,7 @@ jobs:
           sudo mount -t overlay -olowerdir=$(pwd),upperdir=/mnt/upper,workdir=/mnt/work overlay $(pwd)
           df -hT
 
-      - name: Restore executable permissions
-        run: |
-          chmod +x scripts/feeds 2>/dev/null || true
-          find scripts -type f -exec chmod +x {} \; 2>/dev/null || true
-          if [ -d staging_dir/host/bin ]; then
-            find staging_dir/host/bin -type f -exec chmod +x {} \; 2>/dev/null || true
-          fi
-          ls -la staging_dir/host/bin/mkhash 2>/dev/null || echo "mkhash 不存在（首次构建正常）"
-
-      - name: Restore cache from previous build
+      - name: Restore cache (dl + build_dir only)
         uses: actions/cache@v4
         if: always()
         with:
@@ -271,37 +259,145 @@ jobs:
           path: |
             dl
             build_dir
-            
-      - name: Fix staging_dir permissions after cache restore
+
+      - name: Add custom patches
         run: |
-          if [ -d staging_dir ]; then
-            find staging_dir -type f \( -name "*.sh" -o -path "*/host/bin/*" \) -exec chmod +x {} \; 2>/dev/null || true
-            find staging_dir/host/bin -maxdepth 1 -type f -exec chmod +x {} \; 2>/dev/null || true
+          df -hT
+          if [ -d "builder_repo/patches" ] && [ "$(ls -A builder_repo/patches 2>/dev/null)" ]; then
+            for patch in builder_repo/patches/*.patch; do
+              echo "Applying patch $patch ..."
+              ls -al "$patch" && sha256sum "$patch"
+              [ -f "$patch" ] && git apply --verbose "$patch"
+            done
           fi
-          ls -la staging_dir/host/bin/ 2>/dev/null | head -20 || true
-     
-      - name: Clean host toolchain before prereq check
+
+      - name: Update and install feeds
         run: |
-          # 移除可能损坏的 host gcc 包装/软链接
-          rm -f staging_dir/host/bin/gcc staging_dir/host/bin/g++ 2>/dev/null || true
-          rm -f staging_dir/host/.prereq-build 2>/dev/null || true
-          # 确认系统 gcc 能正常工作
-          echo 'int main(){return 0;}' | gcc -x c -o /tmp/test_gcc - && echo "系统 gcc 正常" || echo "系统 gcc 异常"
-          rm -f /tmp/test_gcc
-      
+          df -hT
+          ./scripts/feeds update -a
+
+          RUST_TPL="feeds/packages/lang/rust/src/bootstrap/config.toml.in"
+          if [ -f "$RUST_TPL" ]; then
+              sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL"
+              echo "✅ 主路径Rust LLVM补丁写入完成"
+          else
+              RUST_TPL2="package/feeds/packages/rust/src/bootstrap/config.toml.in"
+              if [ -f "$RUST_TPL2" ]; then
+                  sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL2"
+                  echo "✅ 备用路径Rust LLVM补丁写入完成"
+              else
+                  echo "⚠️ 未找到rust bootstrap模板，依靠编译环境变量兜底"
+              fi
+          fi
+
+          ./scripts/feeds install -a -p luci && ./scripts/feeds install -a -p packages
+
+          git clone https://github.com/jerrykuku/luci-theme-argon.git package/feeds/luci/luci-theme-argon
+          git clone https://github.com/jerrykuku/luci-app-argon-config.git package/feeds/luci/luci-app-argon-config
+          git clone https://github.com/vernesong/OpenClash.git package/luci-app-openclash
+          git clone https://github.com/kenzok8/openwrt-daede.git package/luci-app-daede
+          git clone https://github.com/kenzok8/openwrt-clashoo.git package/luci-app-clashoo
+          unzip builder_repo/luci-app-accesscontrol.zip -d package/feeds/luci/applications
+
+      - name: Patch rust bootstrap for CI
+        run: |
+          sed -i 's/llvm.download-ci-llvm = true/llvm.download-ci-llvm = "if-unchanged"/' \
+            feeds/packages/lang/rust/Makefile
+          grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile
+
+      - name: Setup configuration and custom files
+        run: |
+          df -hT
+          mv builder_repo/${{ env.CONFIG_FILE }} .config
+          make defconfig -j$(nproc)
+          echo "CONFIG_PACKAGE_procd=y" >> .config
+          echo "CONFIG_PACKAGE_ubus=y" >> .config
+          echo "CONFIG_PACKAGE_ubusd=y" >> .config
+          echo "CONFIG_PACKAGE_service=y" >> .config
+          echo "CONFIG_PACKAGE_openwrt-release=y" >> .config
+          echo "CONFIG_TARGET_PERMISSION_SET=y" >> .config
+          echo "CONFIG_PACKAGE_blockd=y" >> .config
+          echo "CONFIG_PACKAGE_lsblk=y" >> .config
+          echo "CONFIG_PACKAGE_dmidecode=y" >> .config
+          echo "CONFIG_USE_APK=y" >> .config
+          echo "CONFIG_PACKAGE_luci-theme-argon=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-argon-config=y" >> .config
+
+          echo "CONFIG_PACKAGE_luci-app-openclash=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-clashoo=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-deade=y" >> .config
+
+          echo "CONFIG_PACKAGE_kmod-ipt-filter=y" >> .config
+
+          echo "CONFIG_PACKAGE_luci-compat=y" >> .config
+          echo "CONFIG_PACKAGE_luci-base=y" >> .config
+
+          echo "" >> .config
+          echo "# OpenClash 依赖（OpenSSL 3.0）" >> .config
+          echo "CONFIG_PACKAGE_openclash=y" >> .config
+          echo "CONFIG_PACKAGE_openssl=y" >> .config
+          echo "CONFIG_PACKAGE_coreutils=y" >> .config
+          echo "CONFIG_PACKAGE_coreutils-nohup=y" >> .config
+          echo "CONFIG_PACKAGE_bash=y" >> .config
+          echo "CONFIG_PACKAGE_jsonfilter=y" >> .config
+          echo "CONFIG_PACKAGE_ca-certificates=y" >> .config
+
+          echo "" >> .config
+          echo "# 必须集成内核模块" >> .config
+          echo "CONFIG_PACKAGE_kmod-tun=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-inet-diag=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nf-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nf-socket=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-ipt-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nft-socket=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-nft-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-dummy=y" >> .config
+
+          echo "" >> .config
+          echo "# 必要工具" >> .config
+          echo "CONFIG_PACKAGE_iptables=y" >> .config
+          echo "CONFIG_PACKAGE_iptables-mod-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_curl=y" >> .config
+          echo "CONFIG_PACKAGE_unzip=y" >> .config
+          echo "CONFIG_PACKAGE_ca-bundle=y" >> .config
+          echo "CONFIG_PACKAGE_yq=y" >> .config
+          echo "CONFIG_PACKAGE_firewall4=y" >> .config
+          echo "CONFIG_PACKAGE_ip-full=y" >> .config
+          echo "CONFIG_PACKAGE_coreutils-timeout=y" >> .config
+
+          echo "" >> .config
+          echo "# 辅助组件" >> .config
+          echo "CONFIG_PACKAGE_ipset=y" >> .config
+          echo "CONFIG_PACKAGE_libcap=y" >> .config
+          echo "CONFIG_PACKAGE_libstdcpp=y" >> .config
+
+          echo "" >> .config
+          echo "# DNS 配置" >> .config
+          echo "CONFIG_PACKAGE_dnsmasq-full=y" >> .config
+          echo "CONFIG_PACKAGE_dnsmasq=n" >> .config
+
+          echo "" >> .config
+          echo "# WEB挂载点" >> .config
+          echo "CONFIG_PACKAGE_luci-mod-system=y" >> .config
+          echo "CONFIG_PACKAGE_luci-mod-system-mountpoints=y" >> .config
+          echo "CONFIG_PACKAGE_block-mount=y" >> .config
+
+          mkdir -p ${{ env.CUSTOM_FILES_PATH }}
+          [ -d "builder_repo/${{ env.CUSTOM_FILES_PATH }}" ] && mv builder_repo/${{ env.CUSTOM_FILES_PATH }}* ${{ env.CUSTOM_FILES_PATH }} || true
+
+      - name: Inject real build timestamp
+        run: |
+          BUILD_DATE=$(date +%s)
+          BUILD_DATE_FRIENDLY=$(date +"%Y-%m-%d %H:%M:%S")
+          echo "BUILD_DATE=\"$BUILD_DATE\"" >> package/base-files/files/etc/os-release
+          mkdir -p files/etc
+          echo "固件编译时间: $BUILD_DATE_FRIENDLY" > files/etc/build_time
+          echo "编译源码提交: ${{ needs.check_commits.outputs.latest_commit_sha }}" >> files/etc/build_time
+
       - name: Download packages
         run: |
           df -hT
           make download -j$(nproc)
-
-      - name: Patch rust Makefile for CI
-        run: |
-          if [ ! -f feeds/packages/lang/rust/Makefile ]; then
-             perl scripts/feeds install rust
-          fi
-          sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' \
-            feeds/packages/lang/rust/Makefile
-          grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile
 
       - name: Build firmware
         env:
