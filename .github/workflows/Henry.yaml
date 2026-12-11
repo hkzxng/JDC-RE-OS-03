@@ -197,7 +197,7 @@ jobs:
           
       - name: Find which package pulls in rust/host
         run: |
-          grep "=y$" .config | sed 's/CONFIG_PACKAGE_//;s/=y//' | while read pkg; do
+          grep -E "=y$|=m$" .config | sed 's/CONFIG_PACKAGE_//;s/=y//' | while read pkg; do
             found=$(find feeds package -maxdepth 4 -path "*/${pkg}/Makefile" 2>/dev/null | head -1)
             if [ -n "$found" ] && grep -q "PKG_BUILD_DEPENDS.*rust" "$found" 2>/dev/null; then
               echo "⚠️ $pkg 依赖 rust ($found)"
