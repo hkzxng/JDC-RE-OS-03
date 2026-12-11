@@ -247,6 +247,10 @@ jobs:
             gh api -X DELETE "/repos/${{ github.repository }}/actions/caches?key=$key" 2>/dev/null || true
           done
 
+      - name: Build LLVM BPF toolchain
+        run: |
+          make toolchain/llvm-bpf/compile -j$(nproc) V=s
+      
       - name: Download packages
         run: |
           df -hT
