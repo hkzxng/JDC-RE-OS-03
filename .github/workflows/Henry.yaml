@@ -249,7 +249,7 @@ jobs:
 
       - name: Build LLVM BPF toolchain
         run: |
-          make toolchain/llvm-bpf/compile -j$(nproc) V=s
+          make tools/llvm-bpf/compile -j$(nproc) V=s
       
       - name: Download packages
         run: |
