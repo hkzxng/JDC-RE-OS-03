@@ -194,7 +194,16 @@ jobs:
 
           mkdir -p ${{ env.CUSTOM_FILES_PATH }}
           [ -d "builder_repo/${{ env.CUSTOM_FILES_PATH }}" ] && mv builder_repo/${{ env.CUSTOM_FILES_PATH }}* ${{ env.CUSTOM_FILES_PATH }} || true
-
+          
+      - name: Find which package pulls in rust/host
+        run: |
+          grep "=y$" .config | sed 's/CONFIG_PACKAGE_//;s/=y//' | while read pkg; do
+            found=$(find feeds package -maxdepth 4 -path "*/${pkg}/Makefile" 2>/dev/null | head -1)
+            if [ -n "$found" ] && grep -q "PKG_BUILD_DEPENDS.*rust" "$found" 2>/dev/null; then
+              echo "⚠️ $pkg 依赖 rust ($found)"
+            fi
+          done
+    
       - name: Inject real build timestamp
         run: |
           BUILD_DATE=$(date +%s)
