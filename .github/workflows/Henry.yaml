@@ -197,13 +197,21 @@ jobs:
           
       - name: Find which package pulls in rust/host
         run: |
-          grep -E "=y$|=m$" .config | sed 's/CONFIG_PACKAGE_//;s/=y//' | while read pkg; do
-            found=$(find feeds package -maxdepth 4 -path "*/${pkg}/Makefile" 2>/dev/null | head -1)
-            if [ -n "$found" ] && grep -q "PKG_BUILD_DEPENDS.*rust" "$found" 2>/dev/null; then
-              echo "⚠️ $pkg 依赖 rust ($found)"
+          echo "=== 扫描依赖 rust 的包（直接依赖 + 间接线索）==="
+          grep -E "=y$|=m$" .config | sed 's/CONFIG_PACKAGE_//;s/=[ym]//' | while read pkg; do
+            found=$(find feeds package -maxdepth 6 -path "*/${pkg}/Makefile" 2>/dev/null | head -1)
+            if [ -n "$found" ] && grep -qE "PKG_BUILD_DEPENDS.*rust|HOST_BUILD_DEPENDS.*rust" "$found" 2>/dev/null; then
+              echo "⚠️ $pkg 直接依赖 rust ($found)"
             fi
           done
-    
+
+          echo "=== 检查 yaml 包是否间接拉入 rust ==="
+          YAML_MK="feeds/packages/libs/yaml/Makefile"
+          if [ -f "$YAML_MK" ]; then
+              grep -nE "rust|cargo" "$YAML_MK" || echo "yaml 的 Makefile 未直接引用 rust"
+          fi
+          echo "=== 扫描完成 ==="
+
       - name: Inject real build timestamp
         run: |
           BUILD_DATE=$(date +%s)
