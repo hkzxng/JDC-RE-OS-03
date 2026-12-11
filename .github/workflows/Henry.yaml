@@ -255,9 +255,11 @@ jobs:
       - name: Build firmware
         env:
           CMAKE_POLICY_VERSION_MINIMUM: 3.5
-          RUST_BOOTSTRAP_DOWNLOAD_CI_LLVM: "if-unchanged"
+          CLANG: /usr/bin/clang
+          LLVM_CONFIG: /usr/bin/llvm-config-18
         run: |
           df -hT
+          clang --version || true
           make check -j$(nproc) FIXUP=1 V=s
           make -j$(nproc) || make -j1 V=s
           tar cvzf bin/targets/qualcommax/ipq50xx/snapshots.tar.gz -C bin packages/aarch64_cortex-a53 targets/qualcommax/ipq50xx/packages ../public-key.pem
