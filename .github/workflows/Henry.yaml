@@ -100,29 +100,25 @@ jobs:
         run: |
           df -hT
           ./scripts/feeds update -a
-
-          # ========== 修复Rust1.90 CI LLVM报错 双路径兼容 ==========
-          RUST_TPL="feeds/packages/lang/rust/src/bootstrap/config.toml.in"
-          if [ -f "$RUST_TPL" ]; then
-              sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL"
-              echo "✅ 主路径Rust LLVM补丁写入完成"
-          else
-              RUST_TPL2="package/feeds/packages/rust/src/bootstrap/config.toml.in"
-              if [ -f "$RUST_TPL2" ]; then
-                  sed -i 's/download-ci-llvm = true/download-ci-llvm = "if-unchanged"/' "$RUST_TPL2"
-                  echo "✅ 备用路径Rust LLVM补丁写入完成"
-              else
-                  echo "⚠️ 未找到rust bootstrap模板，依靠编译环境变量兜底"
-              fi
-          fi
-          # ======================================================
-
           ./scripts/feeds install -a -p luci && ./scripts/feeds install -a -p packages
 
           git clone https://github.com/jerrykuku/luci-theme-argon.git package/feeds/luci/luci-theme-argon
           git clone https://github.com/jerrykuku/luci-app-argon-config.git package/feeds/luci/luci-app-argon-config
           git clone https://github.com/vernesong/OpenClash.git package/luci-app-openclash
+          git clone https://github.com/kenzok8/openwrt-clashoo.git package/luci-app-clashoo
+          git clone https://github.com/kenzok8/openwrt-daede.git package/luci-app-daede          
           unzip builder_repo/luci-app-accesscontrol.zip -d package/feeds/luci/applications
+
+      - name: Patch rust Makefile to disable download-ci-llvm
+        run: |
+          RUST_MK="feeds/packages/lang/rust/Makefile"
+          if [ -f "$RUST_MK" ]; then
+              sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RUST_MK"
+              echo "=== 确认修改结果 ==="
+              grep -n "download-ci-llvm" "$RUST_MK"
+          else
+              echo "⚠️ 未找到 $RUST_MK"
+          fi
 
       - name: Setup configuration and custom files
         run: |
