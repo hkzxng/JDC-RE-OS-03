@@ -89,9 +89,9 @@ jobs:
           unzip builder_repo/luci-app-openclash.zip -d package/feeds/luci/applications
           unzip builder_repo/luci-app-clashoo.zip -d package/feeds/luci/applications
           unzip builder_repo/clashoo.zip -d package/
-          unzip builder_repo/luci-app-daede.zip -d package/feeds/luci/applications
-          unzip builder_repo/daed.zip -d package/
-          unzip builder_repo/dae.zip -d package/
+          #unzip builder_repo/luci-app-daede.zip -d package/feeds/luci/applications
+          #unzip builder_repo/daed.zip -d package/
+          #unzip builder_repo/dae.zip -d package/
 
       - name: Patch rust Makefile to disable download-ci-llvm
         run: |
@@ -189,7 +189,8 @@ jobs:
           sed -i 's/^CONFIG_PACKAGE_ruby=y/# CONFIG_PACKAGE_ruby is not set/' .config
           sed -i 's/^CONFIG_PACKAGE_ruby-yaml=y/# CONFIG_PACKAGE_ruby-yaml is not set/' .config
           # ======================================================
-
+          # 强制使用宿主机的 LLVM 工具链，避免 bpf.mk 指向 /invalid
+          echo "CONFIG_USE_LLVM_HOST=y" >> .config
           make oldconfig
 
           # ========== 确认 ruby 已关闭 ==========
