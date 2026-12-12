@@ -302,8 +302,19 @@ jobs:
           #echo "CONFIG_IP_VS=y" >> .config
           #echo "CONFIG_IP_VS_NFCT=y" >> .config
           # ====================== Docker 完整编译配置结束 ======================
+          
+          # ========== 强制关闭 ruby，避免拉入 rust/host ==========
+          sed -i 's/^CONFIG_PACKAGE_ruby=y/# CONFIG_PACKAGE_ruby is not set/' .config
+          sed -i 's/^CONFIG_PACKAGE_ruby-yaml=y/# CONFIG_PACKAGE_ruby-yaml is not set/' .config
+          # ======================================================
+
           # 最后再运行一次 oldconfig 确保依赖正确
           make oldconfig
+
+          # ========== 确认 ruby 已关闭 ==========
+          grep "CONFIG_PACKAGE_ruby" .config || echo "ruby 已关闭"
+          # ======================================
+
           # 校验OAF三条配置是否完整保留
           #echo "===== 校验OAF完整配置 ====="
           #grep -E "CONFIG_PACKAGE_(appfilter|luci-app-oaf|kmod-oaf)" .config
