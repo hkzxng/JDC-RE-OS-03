@@ -125,6 +125,7 @@ jobs:
           unzip builder_repo/luci-app-openclash.zip -d package/feeds/luci/applications
           unzip builder_repo/luci-app-clashoo.zip -d package/feeds/luci/applications
           unzip builder_repo/luci-app-nikki.zip -d package/feeds/luci/applications
+          unzip builder_repo/clashoo.zip -d package/
           unzip builder_repo/nikki.zip -d package/
           unzip builder_repo/mihomo-alpha.zip -d package/
           unzip builder_repo/mihomo-meta.zip -d package/
