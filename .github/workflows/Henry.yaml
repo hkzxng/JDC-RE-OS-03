@@ -169,6 +169,8 @@ jobs:
           echo "CONFIG_PACKAGE_luci-app-openclash=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-clashoo=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-nikki=y" >> .config
+          echo "CONFIG_PACKAGE_clashoo=y" >> .config
+          echo "CONFIG_PACKAGE_nikki=y" >> .config          
 
           # ===================== OAF编译配置（仅开启luci-app-oaf=y，自动拉齐appfilter、kmod-oaf全套依赖 =====================
           #echo "CONFIG_PACKAGE_luci-app-oaf=y" >> .config
